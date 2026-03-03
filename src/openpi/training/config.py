@@ -20,6 +20,7 @@ import openpi.models.tokenizer as _tokenizer
 import openpi.policies.aloha_policy as aloha_policy
 import openpi.policies.droid_policy as droid_policy
 import openpi.policies.libero_policy as libero_policy
+import openpi.policies.camera_pose_policy as camera_pose_policy
 import openpi.shared.download as _download
 import openpi.shared.normalize as _normalize
 import openpi.training.droid_rlds_dataset as droid_rlds_dataset
@@ -354,6 +355,68 @@ class LeRobotLiberoDataConfig(DataConfigFactory):
             model_transforms=model_transforms,
         )
 
+@dataclasses.dataclass(frozen=True)
+class LeRobotCameraPoseDataConfig(DataConfigFactory):
+    """Data config for camera extrinsic prediction from simulation data.
+
+    Key differences from LeRobotLiberoDataConfig:
+      - RepackTransform maps our LeRobot columns (no wrist_image)
+      - Uses CameraPoseInputs/Outputs instead of LiberoInputs/Outputs
+      - No delta action transform (camera poses are absolute, not relative)
+      - Default prompt is injected via ModelTransformFactory
+    """
+
+    @override
+    def create(
+        self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig
+    ) -> DataConfig:
+        # Step 1: Repack LeRobot parquet columns -> openpi internal keys
+        # Our dataset columns differ from LIBERO:
+        #   - We have "observation.images.camera" not "image"/"wrist_image"
+        #   - We have "observation.state" and "action" (LeRobot standard)
+        repack_transform = _transforms.Group(
+            inputs=[
+                _transforms.RepackTransform(
+                    {
+                        # LeRobot column -> openpi internal key
+                        "observation/image": "observation.images.camera",
+                        "observation/state": "observation.state",
+                        "actions": "action",
+                        # prompt comes from task description in LeRobot metadata
+                        "prompt": "prompt",
+                    }
+                )
+            ]
+        )
+
+        # Step 2: Data transforms — convert to pi0's expected format
+        # No delta transforms (camera poses are absolute, not relative)
+        # CameraPoseInputs loads images from disk itself (our sim dataset stores
+        # relative PNG paths rather than embedded bytes in the parquet).
+        data_transforms = _transforms.Group(
+            inputs=[
+                camera_pose_policy.CameraPoseInputs(
+                    model_type=model_config.model_type,
+                    dataset_root=self.repo_id,
+                ),
+            ],
+            outputs=[camera_pose_policy.CameraPoseOutputs()],
+        )
+
+        # Step 3: Model transforms — resize, tokenize, pad
+        # This applies: ResizeImages(224,224), TokenizePrompt, PadStatesAndActions
+        # The default_prompt="predict camera pose" is injected here.
+        model_transforms = ModelTransformFactory(
+            default_prompt="predict camera pose"
+        )(model_config)
+
+        return dataclasses.replace(
+            self.create_base_config(assets_dirs, model_config),
+            repack_transforms=repack_transform,
+            data_transforms=data_transforms,
+            model_transforms=model_transforms,
+            action_sequence_keys=("action",),
+        )
 
 @dataclasses.dataclass(frozen=True)
 class RLDSDroidDataConfig(DataConfigFactory):
@@ -964,6 +1027,48 @@ _CONFIGS = [
         overwrite=True,
         exp_name="debug_pi05",
         wandb_enabled=False,
+    ),
+        # Camera pose prediction (camera-invariant policy)
+    TrainConfig(
+        name="pi0_camera_pose",
+        model=pi0_config.Pi0Config(),
+        data=LeRobotCameraPoseDataConfig(
+            repo_id="data/sim/panda_pi0_lerobot",
+            base_config=DataConfig(prompt_from_task=True),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader(
+            "gs://openpi-assets/checkpoints/pi0_base/params"
+        ),
+        num_train_steps=20_000,
+        batch_size=32,
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=1_000,
+            peak_lr=2.5e-5,
+            decay_steps=20_000,
+            decay_lr=2.5e-6,
+        ),
+    ),
+
+    TrainConfig(
+        name="pi0_camera_pose_low_mem",
+        model=pi0_config.Pi0Config(
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotCameraPoseDataConfig(
+            repo_id="data/sim/panda_pi0_lerobot",
+            base_config=DataConfig(prompt_from_task=True),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader(
+            "gs://openpi-assets/checkpoints/pi0_base/params"
+        ),
+        num_train_steps=20_000,
+        batch_size=32,
+        freeze_filter=pi0_config.Pi0Config(
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
     ),
     # RoboArena & PolaRiS configs.
     *roboarena_config.get_roboarena_configs(),

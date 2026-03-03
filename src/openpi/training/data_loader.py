@@ -2,6 +2,7 @@ from collections.abc import Iterator, Sequence
 import logging
 import multiprocessing
 import os
+import pathlib
 import typing
 from typing import Literal, Protocol, SupportsIndex, TypeVar
 
@@ -137,9 +138,17 @@ def create_torch_dataset(
     if repo_id == "fake":
         return FakeDataset(model_config, num_samples=1024)
 
-    dataset_meta = lerobot_dataset.LeRobotDatasetMetadata(repo_id)
+    # Support local dataset paths: if repo_id points to an existing directory,
+    # pass it as `root` so lerobot loads from disk without HuggingFace validation.
+    local_root = None
+    local_path = pathlib.Path(repo_id)
+    if local_path.exists() and local_path.is_dir():
+        local_root = local_path.resolve()
+
+    dataset_meta = lerobot_dataset.LeRobotDatasetMetadata(repo_id, root=local_root)
     dataset = lerobot_dataset.LeRobotDataset(
         data_config.repo_id,
+        root=local_root,
         delta_timestamps={
             key: [t / dataset_meta.fps for t in range(action_horizon)] for key in data_config.action_sequence_keys
         },
