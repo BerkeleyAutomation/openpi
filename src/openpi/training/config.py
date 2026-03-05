@@ -21,6 +21,7 @@ import openpi.policies.aloha_policy as aloha_policy
 import openpi.policies.droid_policy as droid_policy
 import openpi.policies.libero_policy as libero_policy
 import openpi.policies.camera_pose_policy as camera_pose_policy
+import openpi.policies.block_stack_policy as block_stack_policy
 import openpi.shared.download as _download
 import openpi.shared.normalize as _normalize
 import openpi.training.droid_rlds_dataset as droid_rlds_dataset
@@ -408,6 +409,53 @@ class LeRobotCameraPoseDataConfig(DataConfigFactory):
         # The default_prompt="predict camera pose" is injected here.
         model_transforms = ModelTransformFactory(
             default_prompt="predict camera pose"
+        )(model_config)
+
+        return dataclasses.replace(
+            self.create_base_config(assets_dirs, model_config),
+            repack_transforms=repack_transform,
+            data_transforms=data_transforms,
+            model_transforms=model_transforms,
+            action_sequence_keys=("action",),
+        )
+
+@dataclasses.dataclass(frozen=True)
+class LeRobotBlockStackDataConfig(DataConfigFactory):
+    """Data config for block stacking with 17D output (9D cam + 7D joints + 1D gripper).
+
+    Uses BlockStackInputs/Outputs instead of CameraPose variants.
+    Action dim is 24 stored, but only first 17 are used (rest zero-padded).
+    """
+
+    @override
+    def create(
+        self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig
+    ) -> DataConfig:
+        repack_transform = _transforms.Group(
+            inputs=[
+                _transforms.RepackTransform(
+                    {
+                        "observation/image": "observation.images.camera",
+                        "observation/state": "observation.state",
+                        "actions": "action",
+                        "prompt": "prompt",
+                    }
+                )
+            ]
+        )
+
+        data_transforms = _transforms.Group(
+            inputs=[
+                block_stack_policy.BlockStackInputs(
+                    model_type=model_config.model_type,
+                    dataset_root=self.repo_id,
+                )
+            ],
+            outputs=[block_stack_policy.BlockStackOutputs()],
+        )
+
+        model_transforms = ModelTransformFactory(
+            default_prompt="stack the green block on the red block"
         )(model_config)
 
         return dataclasses.replace(
@@ -1064,6 +1112,32 @@ _CONFIGS = [
         ),
         num_train_steps=20_000,
         batch_size=32,
+        freeze_filter=pi0_config.Pi0Config(
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
+    ),
+    TrainConfig(
+        name="pi0_block_stack_LoRA",
+        model=pi0_config.Pi0Config(
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotBlockStackDataConfig(
+              repo_id="data/sim/panda_stack_lerobot",
+              base_config=DataConfig(prompt_from_task=True),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader(
+            "gs://openpi-assets/checkpoints/pi0_base/params"
+        ),
+        num_train_steps=20_000,
+        batch_size=32,
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=1_000,
+            peak_lr=2.5e-5,
+            decay_steps=20_000,
+        ),
         freeze_filter=pi0_config.Pi0Config(
             paligemma_variant="gemma_2b_lora",
             action_expert_variant="gemma_300m_lora",
