@@ -32,7 +32,7 @@ def make_block_stack_example() -> dict:
         "observation/image": np.random.randint(
             256, size=(480, 480, 3), dtype=np.uint8
         ),
-        "prompt": "stack the green block on the red block",
+        "prompt": "stack the red block on the green block",
     }
 
 
@@ -89,6 +89,9 @@ class BlockStackInputs(transforms.DataTransformFn):
 
         if "prompt" in data:
             inputs["prompt"] = data["prompt"]
+
+        if "loss_mask" in data:
+            inputs["loss_mask"] = data["loss_mask"]
 
         return inputs
 

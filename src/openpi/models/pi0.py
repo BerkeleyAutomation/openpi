@@ -211,7 +211,19 @@ class Pi0(_model.BaseModel):
         )
         v_t = self.action_out_proj(suffix_out[:, -self.action_horizon :])
 
-        return jnp.mean(jnp.square(v_t - u_t), axis=-1)
+        per_dim_loss = jnp.square(v_t - u_t)
+        if observation.loss_mask is not None:
+            # loss_mask shape: [b, raw_ad] — pad to model action_dim if needed
+            mask = observation.loss_mask
+            if mask.shape[-1] < per_dim_loss.shape[-1]:
+                pad_width = per_dim_loss.shape[-1] - mask.shape[-1]
+                mask = jnp.pad(mask, ((0, 0), (0, pad_width)))
+            # broadcast over action horizon: [b, 1, ad]
+            mask = mask[:, None, :]
+            per_dim_loss = per_dim_loss * mask
+            dim_count = jnp.maximum(mask.sum(axis=-1), 1.0)
+            return per_dim_loss.sum(axis=-1) / dim_count
+        return jnp.mean(per_dim_loss, axis=-1)
 
     @override
     def sample_actions(

@@ -427,21 +427,24 @@ class LeRobotBlockStackDataConfig(DataConfigFactory):
     Action dim is 24 stored, but only first 17 are used (rest zero-padded).
     """
 
+    # If True, pass per-dimension loss_mask from dataset to the model for selective training.
+    has_loss_mask: bool = False
+
     @override
     def create(
         self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig
     ) -> DataConfig:
+        repack_mapping = {
+            "observation/image": "observation.images.camera",
+            "observation/state": "observation.state",
+            "actions": "action",
+            "prompt": "prompt",
+        }
+        if self.has_loss_mask:
+            repack_mapping["loss_mask"] = "loss_mask"
+
         repack_transform = _transforms.Group(
-            inputs=[
-                _transforms.RepackTransform(
-                    {
-                        "observation/image": "observation.images.camera",
-                        "observation/state": "observation.state",
-                        "actions": "action",
-                        "prompt": "prompt",
-                    }
-                )
-            ]
+            inputs=[_transforms.RepackTransform(repack_mapping)]
         )
 
         data_transforms = _transforms.Group(
@@ -455,7 +458,7 @@ class LeRobotBlockStackDataConfig(DataConfigFactory):
         )
 
         model_transforms = ModelTransformFactory(
-            default_prompt="stack the green block on the red block"
+            default_prompt="stack the red block on the green block"
         )(model_config)
 
         return dataclasses.replace(
@@ -1138,6 +1141,53 @@ _CONFIGS = [
             peak_lr=2.5e-5,
             decay_steps=20_000,
         ),
+        freeze_filter=pi0_config.Pi0Config(
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
+    ),
+    # Two-phase block stacking: Phase A — action prediction (fixed camera)
+    TrainConfig(
+        name="pi0_stack_actions",
+        model=pi0_config.Pi0Config(
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotBlockStackDataConfig(
+            repo_id="data/sim/panda_stack_red_on_green",
+            has_loss_mask=True,
+            base_config=DataConfig(prompt_from_task=True),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader(
+            "gs://openpi-assets/checkpoints/pi0_base/params"
+        ),
+        num_train_steps=20_000,
+        batch_size=32,
+        freeze_filter=pi0_config.Pi0Config(
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
+    ),
+    # Two-phase block stacking: Phase B — extrinsics prediction (from Phase A checkpoint)
+    TrainConfig(
+        name="pi0_stack_extrinsics",
+        model=pi0_config.Pi0Config(
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotBlockStackDataConfig(
+            repo_id="data/sim/panda_stack_extrinsics",
+            has_loss_mask=True,
+            base_config=DataConfig(prompt_from_task=True),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader(
+            # Update this path to Phase A's final checkpoint before training Phase B
+            "checkpoints/pi0_stack_actions/actions_v1/19999"
+        ),
+        num_train_steps=20_000,
+        batch_size=32,
         freeze_filter=pi0_config.Pi0Config(
             paligemma_variant="gemma_2b_lora",
             action_expert_variant="gemma_300m_lora",
