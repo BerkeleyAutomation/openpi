@@ -421,10 +421,10 @@ class LeRobotCameraPoseDataConfig(DataConfigFactory):
 
 @dataclasses.dataclass(frozen=True)
 class LeRobotBlockStackDataConfig(DataConfigFactory):
-    """Data config for block stacking with 17D output (9D cam + 7D joints + 1D gripper).
+    """Data config for block stacking with 7D EEF delta output.
 
-    Uses BlockStackInputs/Outputs instead of CameraPose variants.
-    Action dim is 24 stored, but only first 17 are used (rest zero-padded).
+    Uses BlockStackInputs/Outputs. Action dim is 24 stored,
+    but only first 7 are used (6D EEF delta + gripper, rest zero-padded).
     """
 
     @override
@@ -455,7 +455,7 @@ class LeRobotBlockStackDataConfig(DataConfigFactory):
         )
 
         model_transforms = ModelTransformFactory(
-            default_prompt="stack the green block on the red block"
+            default_prompt="stack the red block on the green block"
         )(model_config)
 
         return dataclasses.replace(
